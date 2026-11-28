@@ -33,7 +33,8 @@ public interface AvailabilityBlockRepository extends JpaRepository<AvailabilityB
     );
 
     List<AvailabilityBlock> findBySourceTypeAndSourceId(
-        AvailabilitySourceType sourceType, String sourceId
+            AvailabilitySourceType sourceType,
+            String sourceId
     );
 
     @Modifying

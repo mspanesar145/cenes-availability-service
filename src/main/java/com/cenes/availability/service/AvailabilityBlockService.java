@@ -23,29 +23,83 @@ public class AvailabilityBlockService {
      * Pending/declined attendees must not be passed in acceptedMemberIds.
      */
     @Transactional
-    public void syncInternalEvent(UUID eventId, UUID ownerId,
-                                  List<UUID> acceptedMemberIds,
-                                  Instant start, Instant end) {
+    public void syncInternalEvent(
+            UUID eventId,
+            UUID ownerId,
+            List<UUID> acceptedMemberIds,
+            Instant start,
+            Instant end) {
+
         validateInterval(start, end);
+
+        Objects.requireNonNull(eventId, "eventId is required");
+        Objects.requireNonNull(ownerId, "ownerId is required");
+
         String sourceId = eventId.toString();
 
-        repository.deleteBySourceTypeAndSourceId(
-            AvailabilitySourceType.INTERNAL_EVENT, sourceId
-        );
-
         Set<UUID> busyUsers = new HashSet<>();
+
+        // Owner is always busy.
         busyUsers.add(ownerId);
+
+        // Only accepted attendees are busy.
         if (acceptedMemberIds != null) {
-            acceptedMemberIds.stream().filter(Objects::nonNull).forEach(busyUsers::add);
+            acceptedMemberIds.stream()
+                    .filter(Objects::nonNull)
+                    .forEach(busyUsers::add);
         }
 
-        List<AvailabilityBlock> blocks = busyUsers.stream()
-            .map(userId -> new AvailabilityBlock(
-                userId, AvailabilitySourceType.INTERNAL_EVENT, sourceId, start, end
-            ))
-            .toList();
+        List<AvailabilityBlock> existingBlocks =
+                repository.findBySourceTypeAndSourceId(
+                        AvailabilitySourceType.INTERNAL_EVENT,
+                        sourceId
+                );
 
-        repository.saveAll(blocks);
+        List<AvailabilityBlock> blocksToDelete =
+                new ArrayList<>();
+
+        List<AvailabilityBlock> blocksToSave =
+                new ArrayList<>();
+
+        for (AvailabilityBlock block : existingBlocks) {
+
+            UUID userId = block.getUserId();
+
+            if (busyUsers.remove(userId)) {
+
+                // Update an existing availability block.
+                block.updateTime(start, end);
+
+                blocksToSave.add(block);
+
+            } else {
+
+                // User is no longer attending.
+                blocksToDelete.add(block);
+            }
+        }
+
+        // Create blocks for newly accepted attendees.
+        for (UUID userId : busyUsers) {
+
+            blocksToSave.add(
+                    new AvailabilityBlock(
+                            userId,
+                            AvailabilitySourceType.INTERNAL_EVENT,
+                            sourceId,
+                            start,
+                            end
+                    )
+            );
+        }
+
+        if (!blocksToDelete.isEmpty()) {
+            repository.deleteAll(blocksToDelete);
+        }
+
+        if (!blocksToSave.isEmpty()) {
+            repository.saveAll(blocksToSave);
+        }
     }
 
     @Transactional

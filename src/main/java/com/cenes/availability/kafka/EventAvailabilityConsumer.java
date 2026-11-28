@@ -1,89 +1,161 @@
 package com.cenes.availability.kafka;
 
-import com.cenes.availability.service.AvailabilityBlockService;
+import com.cenes.availability.dto.EventAvailabilitySnapshot;
+import com.cenes.availability.service.EventSynchronizationService;
+
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Component;
 
-import java.time.Instant;
-import java.util.List;
-import java.util.UUID;
-import java.util.stream.StreamSupport;
+import java.util.Objects;
 
 @Component
 public class EventAvailabilityConsumer {
 
+    private static final Logger log =
+            LoggerFactory.getLogger(
+                    EventAvailabilityConsumer.class
+            );
+
+    private static final String TOPIC =
+            "event.availability.snapshot.v1";
+
     private final ObjectMapper mapper;
-    private final AvailabilityBlockService blockService;
 
-    public EventAvailabilityConsumer(ObjectMapper mapper,
-                                     AvailabilityBlockService blockService) {
+    private final EventSynchronizationService syncService;
+
+    public EventAvailabilityConsumer(
+            ObjectMapper mapper,
+            EventSynchronizationService syncService) {
+
         this.mapper = mapper;
-        this.blockService = blockService;
+        this.syncService = syncService;
     }
 
-    @KafkaListener(topics = {"event.created.v1", "event.updated.v1"})
-    public void onEventCreatedOrUpdated(String message) throws Exception {
-        JsonNode p = payload(message);
-        UUID eventId = uuid(p, "eventId");
-        UUID ownerId = uuid(p, "ownerId");
-        Instant start = instant(p, "startTime");
-        Instant end = instant(p, "endTime");
-        List<UUID> accepted = parseIds(p.path("acceptedMemberIds"));
+    @KafkaListener(topics = TOPIC)
+    public void onEventSnapshot(String message) {
 
-        blockService.syncInternalEvent(eventId, ownerId, accepted, start, end);
-    }
+        EventAvailabilitySnapshot snapshot =
+                deserialize(message);
 
-    @KafkaListener(topics = "event.deleted.v1")
-    public void onEventDeleted(String message) throws Exception {
-        blockService.deleteInternalEvent(uuid(payload(message), "eventId"));
-    }
+        validate(snapshot);
 
-    @KafkaListener(topics = "event.member.accepted.v1")
-    public void onMemberAccepted(String message) throws Exception {
-        JsonNode p = payload(message);
-        blockService.addAcceptedMember(
-            uuid(p, "eventId"), uuid(p, "userId"),
-            instant(p, "startTime"), instant(p, "endTime")
+        log.debug(
+                "Received availability snapshot: " +
+                        "eventId={}, messageId={}, revision={}, deleted={}",
+                snapshot.eventId(),
+                snapshot.messageId(),
+                snapshot.revision(),
+                snapshot.deleted()
+        );
+
+        syncService.synchronize(
+                snapshot.messageId(),
+                snapshot.eventId(),
+                TOPIC,
+                snapshot.revision(),
+                snapshot.ownerId(),
+                snapshot.acceptedMemberIds(),
+                snapshot.startTime(),
+                snapshot.endTime(),
+                snapshot.deleted()
         );
     }
 
-    @KafkaListener(topics = {"event.member.declined.v1", "event.member.removed.v1"})
-    public void onMemberNoLongerAttending(String message) throws Exception {
-        JsonNode p = payload(message);
-        blockService.removeInternalEventMember(
-            uuid(p, "eventId"), uuid(p, "userId")
-        );
-    }
+    private EventAvailabilitySnapshot deserialize(
+            String message) {
 
-    private JsonNode payload(String message) throws Exception {
-        JsonNode root = mapper.readTree(message);
-        JsonNode p = root.path("payload");
-        return p.isObject() ? p : root;
-    }
+        try {
 
-    private UUID uuid(JsonNode node, String field) {
-        String value = node.path(field).asText(null);
-        if (value == null || value.isBlank()) {
-            throw new IllegalArgumentException("Missing field: " + field);
+            JsonNode root = mapper.readTree(message);
+
+            if (root == null || !root.isObject()) {
+                throw new IllegalArgumentException(
+                        "Snapshot must be a JSON object"
+                );
+            }
+
+            JsonNode payload = root.has("payload")
+                    ? root.get("payload")
+                    : root;
+
+            if (payload == null || !payload.isObject()) {
+                throw new IllegalArgumentException(
+                        "Invalid snapshot payload"
+                );
+            }
+
+            return mapper.treeToValue(
+                    payload,
+                    EventAvailabilitySnapshot.class
+            );
+
+        } catch (JsonProcessingException ex) {
+
+            throw new IllegalArgumentException(
+                    "Unable to deserialize availability snapshot",
+                    ex
+            );
         }
-        return UUID.fromString(value);
     }
 
-    private Instant instant(JsonNode node, String field) {
-        String value = node.path(field).asText(null);
-        if (value == null || value.isBlank()) {
-            throw new IllegalArgumentException("Missing field: " + field);
+    private void validate(
+            EventAvailabilitySnapshot snapshot) {
+
+        require(snapshot != null,
+                "Snapshot is required");
+
+        require(snapshot.messageId() != null,
+                "messageId is required");
+
+        require(snapshot.eventId() != null,
+                "eventId is required");
+
+        require(snapshot.revision() != null
+                        && snapshot.revision() >= 0,
+                "Valid revision is required");
+
+        require(snapshot.deleted() != null,
+                "deleted flag is required");
+
+        if (Boolean.TRUE.equals(snapshot.deleted())) {
+            return;
         }
-        return Instant.parse(value);
+
+        require(snapshot.ownerId() != null,
+                "ownerId is required");
+
+        require(snapshot.startTime() != null,
+                "startTime is required");
+
+        require(snapshot.endTime() != null,
+                "endTime is required");
+
+        require(snapshot.endTime()
+                        .isAfter(snapshot.startTime()),
+                "endTime must be after startTime");
+
+        require(snapshot.acceptedMemberIds() != null,
+                "acceptedMemberIds is required");
+
+        require(snapshot.acceptedMemberIds()
+                        .stream()
+                        .noneMatch(Objects::isNull),
+                "acceptedMemberIds cannot contain null");
     }
 
-    private List<UUID> parseIds(JsonNode array) {
-        if (!array.isArray()) return List.of();
-        return StreamSupport.stream(array.spliterator(), false)
-            .map(JsonNode::asText)
-            .map(UUID::fromString)
-            .toList();
+    private void require(
+            boolean condition,
+            String message) {
+
+        if (!condition) {
+            throw new IllegalArgumentException(message);
+        }
     }
 }
