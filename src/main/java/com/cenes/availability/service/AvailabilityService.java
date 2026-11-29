@@ -8,7 +8,12 @@ import com.cenes.availability.repository.AvailabilityBlockRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.time.Instant;
+import java.time.*;
+import com.cenes.availability.dto.MonthlyAvailabilityRequest;
+import com.cenes.availability.dto.MonthlyAvailabilityResponse;
+import com.cenes.availability.enums.AvailabilitySourceType;
+import org.springframework.web.server.ResponseStatusException;
+import org.springframework.http.HttpStatus;
 import java.util.*;
 
 @Service
@@ -36,6 +41,34 @@ public class AvailabilityService {
 
         Set<UUID> busyIds = repository.findBusyUserIds(memberIds, start, end);
 
+        return summarize(memberIds, busyIds);
+    }
+
+    @Transactional(readOnly = true)
+    public MonthlyAvailabilityResponse monthly(MonthlyAvailabilityRequest r) {
+        if (!r.endTime().isAfter(r.startTime())) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "End time must be after start time");
+        final ZoneId zone;
+        try { zone = ZoneId.of(r.timezone()); } catch (DateTimeException e) { throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid timezone"); }
+        var ids = r.memberIds().stream().distinct().toList();
+        var month = r.month();
+        var blocks = repository.findMonthlyBlocks(ids, month.atDay(1).atStartOfDay(zone).toInstant(), month.plusMonths(1).atDay(1).atStartOfDay(zone).toInstant());
+        var days = new ArrayList<MonthlyAvailabilityResponse.Day>();
+        for (int i=1; i<=month.lengthOfMonth(); i++) {
+            var date = month.atDay(i);
+            var start = date.atTime(r.startTime()).atZone(zone).toInstant();
+            var end = date.atTime(r.endTime()).atZone(zone).toInstant();
+            if (!end.isAfter(start)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid interval due to timezone transition");
+            Set<UUID> busy = new HashSet<>();
+            for (var b : blocks) {
+                if (r.excludeEventId()!=null && b.getSourceType()==AvailabilitySourceType.INTERNAL_EVENT && r.excludeEventId().toString().equals(b.getSourceId())) continue;
+                if (b.getStartTime().isBefore(end) && b.getEndTime().isAfter(start)) busy.add(b.getUserId());
+            }
+            days.add(new MonthlyAvailabilityResponse.Day(date,start,end,summarize(ids,busy)));
+        }
+        return new MonthlyAvailabilityResponse(month,days);
+    }
+
+    private AvailabilityCheckResponse summarize(List<UUID> memberIds, Set<UUID> busyIds) {
         List<MemberAvailabilityResponse> statuses = memberIds.stream()
             .map(id -> new MemberAvailabilityResponse(
                 id,

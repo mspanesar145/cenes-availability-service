@@ -28,13 +28,19 @@ public interface AvailabilityBlockRepository extends JpaRepository<AvailabilityB
         @Param("requestedEnd") Instant requestedEnd
     );
 
+    @Query("""
+        SELECT b FROM AvailabilityBlock b
+        WHERE b.userId IN :userIds AND b.startTime < :end AND b.endTime > :start
+    """)
+    List<AvailabilityBlock> findMonthlyBlocks(@Param("userIds") List<UUID> userIds,
+        @Param("start") Instant start, @Param("end") Instant end);
+
     Optional<AvailabilityBlock> findBySourceTypeAndSourceIdAndUserId(
         AvailabilitySourceType sourceType, String sourceId, UUID userId
     );
 
     List<AvailabilityBlock> findBySourceTypeAndSourceId(
-            AvailabilitySourceType sourceType,
-            String sourceId
+        AvailabilitySourceType sourceType, String sourceId
     );
 
     @Modifying
