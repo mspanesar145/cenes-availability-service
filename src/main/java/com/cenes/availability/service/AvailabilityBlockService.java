@@ -103,21 +103,6 @@ public class AvailabilityBlockService {
     }
 
     @Transactional
-    public void addAcceptedMember(UUID eventId, UUID userId,
-                                  Instant start, Instant end) {
-        validateInterval(start, end);
-        upsert(userId, AvailabilitySourceType.INTERNAL_EVENT,
-            eventId.toString(), start, end);
-    }
-
-    @Transactional
-    public void removeInternalEventMember(UUID eventId, UUID userId) {
-        repository.deleteBySourceTypeAndSourceIdAndUserId(
-            AvailabilitySourceType.INTERNAL_EVENT, eventId.toString(), userId
-        );
-    }
-
-    @Transactional
     public void deleteInternalEvent(UUID eventId) {
         repository.deleteBySourceTypeAndSourceId(
             AvailabilitySourceType.INTERNAL_EVENT, eventId.toString()

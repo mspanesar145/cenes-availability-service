@@ -1,5 +1,6 @@
 package com.cenes.availability.repository;
 
+import com.cenes.availability.enums.EventStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -23,10 +24,10 @@ public class EventSyncStateRepository {
                 INSERT INTO event_sync_state (
                     event_id,
                     last_revision,
-                    deleted,
+                    event_status,
                     updated_at
                 )
-                VALUES (?, -1, FALSE, NOW())
+                VALUES (?, -1, 'ACTIVE', NOW())
                 ON CONFLICT (event_id) DO NOTHING
                 """,
                 eventId
@@ -41,7 +42,7 @@ public class EventSyncStateRepository {
                 jdbcTemplate.queryForObject("""
                         SELECT event_id,
                                last_revision,
-                               deleted
+                               event_status
                         FROM event_sync_state
                         WHERE event_id = ?
                         FOR UPDATE
@@ -52,7 +53,7 @@ public class EventSyncStateRepository {
                                         UUID.class
                                 ),
                                 rs.getLong("last_revision"),
-                                rs.getBoolean("deleted")
+                                EventStatus.valueOf(rs.getString("event_status"))
                         ),
                         eventId
                 )
@@ -62,17 +63,17 @@ public class EventSyncStateRepository {
     public void update(
             UUID eventId,
             long revision,
-            boolean deleted) {
+            EventStatus eventStatus) {
 
         int updated = jdbcTemplate.update("""
                 UPDATE event_sync_state
                 SET last_revision = ?,
-                    deleted = ?,
+                    event_status = ?,
                     updated_at = NOW()
                 WHERE event_id = ?
                 """,
                 revision,
-                deleted,
+                eventStatus.name(),
                 eventId
         );
 
@@ -86,6 +87,6 @@ public class EventSyncStateRepository {
     public record EventSyncState(
             UUID eventId,
             long lastRevision,
-            boolean deleted
+            EventStatus eventStatus
     ) {}
 }

@@ -109,70 +109,43 @@ Example response:
 }
 ```
 
-## Kafka event contracts expected by the consumers
+## Kafka contracts
 
-The consumers accept either a raw event object or an envelope with an object-valued `payload` property.
-
-### Internal event created/updated
-
-Topics: `event.created.v1`, `event.updated.v1`
+Internal event snapshots use only `event.availability.snapshot.v2`, with a raw JSON object:
 
 ```json
 {
   "messageId": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
-  "payload": {
-    "eventId": "11111111-1111-1111-1111-111111111111",
-    "ownerId": "22222222-2222-2222-2222-222222222222",
-    "startTime": "2026-11-04T07:30:00Z",
-    "endTime": "2026-11-04T08:30:00Z",
-    "acceptedMemberIds": [
-      "33333333-3333-3333-3333-333333333333"
-    ]
-  }
+  "eventId": "11111111-1111-1111-1111-111111111111",
+  "ownerId": "22222222-2222-2222-2222-222222222222",
+  "revision": 12,
+  "eventType": "NORMAL",
+  "visibility": "SHARED",
+  "startTime": "2026-12-12T10:00:00Z",
+  "endTime": "2026-12-12T11:00:00Z",
+  "acceptedMemberIds": [],
+  "eventStatus": "ACTIVE",
+  "occurredAt": "2026-12-02T10:00:00Z"
 }
 ```
 
-### Member accepted
+ACTIVE synchronizes owner and accepted members; CANCELLED releases all event blocks; DELETED releases blocks and is terminal. A higher revision ACTIVE snapshot restores a cancelled event. Message registration and projection updates share a transaction. No v1 listener, deleted flag or envelope fallback is supported for internal event snapshots.
 
-Topic: `event.member.accepted.v1`
+Calendar topics remain `calendar.busy-block.upserted.v1` and `calendar.busy-block.deleted.v1`, with their existing contract. Fields: userId, provider (GOOGLE or OUTLOOK), providerEventId; upserts also include startTime, endTime and showAs (BUSY, TENTATIVE, OOO or FREE). Calendar intervals are unaffected by event cancellation.
 
-Payload fields: `eventId`, `userId`, `startTime`, `endTime`.
+## Staging cutover (breaking change)
 
-### Member declined/removed
+1. Pause event mutations until the Event Service v2 producer is deployed. Drain existing v1 outbox and consumer lag before replacing Availability Service. Keep existing topics for inspection; do not delete data.
+2. Create `event.availability.snapshot.v2` and `event.availability.snapshot.v2.DLT` with matching partition counts (staging: 3 partitions, replication factor 1).
+3. Run `mvn clean verify`, merge into master, deploy to staging. Flyway V3 converts existing deletion state to event_status and drops deleted. V1/V2 are unchanged. Existing blocks and revisions remain intact. No new secret is required.
+4. Event Service must publish raw v2 snapshots with the new field and no deleted flag. Republish authoritative snapshots for all existing events, including deleted events, with fresh message IDs and incremented revisions, then verify projections before resuming mutations. Do not replay v1 records into v2.
+5. Verify health, Flyway, Kafka logs, cancellation, restoration, stale/duplicate handling and calendar availability. End-to-end cancellation requires the new Event Service.
 
-Topics: `event.member.declined.v1`, `event.member.removed.v1`
+Rollback after V3 requires a coordinated database restore or forward repair; the old application expects the removed column. Back up before deployment.
 
-Payload fields: `eventId`, `userId`.
+## Remaining production considerations
 
-### Event deleted
-
-Topic: `event.deleted.v1`
-
-Payload field: `eventId`.
-
-### Calendar busy block upsert
-
-Topic: `calendar.busy-block.upserted.v1`
-
-Payload fields: `userId`, `provider` (`GOOGLE` or `OUTLOOK`), `providerEventId`, `startTime`, `endTime`, `showAs` (`BUSY`, `TENTATIVE`, `OOO`, or `FREE`).
-
-### Calendar busy block deleted
-
-Topic: `calendar.busy-block.deleted.v1`
-
-Payload fields: `userId`, `provider`, `providerEventId`.
-
-## Important integration and production notes
-
-1. The Event Service must publish only accepted attendees in `acceptedMemberIds`. The owner is always busy for the event.
-2. Calendar Service owns provider OAuth credentials, recurring-event expansion, all-day event normalization, and provider synchronization. This service stores only normalized busy intervals.
-3. Kafka listeners are starter implementations. Add a `processed_events` inbox table keyed by consumer name and `messageId`, and process the inbox record with the projection update in one transaction before production.
-4. Add event aggregate versions/sequence numbers to reject stale updates arriving out of order.
-5. The unique constraint protects against duplicate source blocks. Handle concurrent upsert conflicts by retrying/reloading.
-6. The API currently trusts the supplied member IDs as the requested group. In production, authorize the caller and validate that they may check those users (for example, by asking Event Service or a dedicated permission endpoint).
-7. A newly accepted invitation or calendar update is reflected after its Kafka event is consumed. For strict freshness, expose sync status or use a synchronous authoritative check for recently changed data.
-8. No private calendar titles, descriptions, or locations are returned by the availability API.
-9. The sample does not include automatic slot search, Redis caching, calendar OAuth, or a full Kafka outbox/inbox framework.
+Availability API currently accepts arbitrary member IDs from authenticated callers; enforce relationship-based authorization before public production. Calendar Service owns provider synchronization and OAuth. Calendar event delivery remains eventually consistent. No private calendar details are returned. Tests in this archive cover internal snapshot lifecycle with mocked dependencies; run database/Kafka integration tests in staging.
 
 ## Time handling
 

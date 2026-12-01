@@ -4,7 +4,8 @@ import com.cenes.availability.dto.EventAvailabilitySnapshot;
 import com.cenes.availability.service.EventSynchronizationService;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
+import com.cenes.availability.enums.EventStatus;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import org.slf4j.Logger;
@@ -24,7 +25,7 @@ public class EventAvailabilityConsumer {
             );
 
     private static final String TOPIC =
-            "event.availability.snapshot.v1";
+            "event.availability.snapshot.v2";
 
     private final ObjectMapper mapper;
 
@@ -48,11 +49,11 @@ public class EventAvailabilityConsumer {
 
         log.debug(
                 "Received availability snapshot: " +
-                        "eventId={}, messageId={}, revision={}, deleted={}",
+                        "eventId={}, messageId={}, revision={}, status={}",
                 snapshot.eventId(),
                 snapshot.messageId(),
                 snapshot.revision(),
-                snapshot.deleted()
+                snapshot.eventStatus()
         );
 
         syncService.synchronize(
@@ -64,7 +65,7 @@ public class EventAvailabilityConsumer {
                 snapshot.acceptedMemberIds(),
                 snapshot.startTime(),
                 snapshot.endTime(),
-                snapshot.deleted()
+                snapshot.eventStatus()
         );
     }
 
@@ -73,28 +74,11 @@ public class EventAvailabilityConsumer {
 
         try {
 
-            JsonNode root = mapper.readTree(message);
-
-            if (root == null || !root.isObject()) {
-                throw new IllegalArgumentException(
-                        "Snapshot must be a JSON object"
-                );
-            }
-
-            JsonNode payload = root.has("payload")
-                    ? root.get("payload")
-                    : root;
-
-            if (payload == null || !payload.isObject()) {
-                throw new IllegalArgumentException(
-                        "Invalid snapshot payload"
-                );
-            }
-
-            return mapper.treeToValue(
-                    payload,
-                    EventAvailabilitySnapshot.class
-            );
+            return mapper.readerFor(EventAvailabilitySnapshot.class)
+                    .with(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+                    .with(DeserializationFeature.FAIL_ON_NUMBERS_FOR_ENUMS)
+                    .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                    .readValue(message);
 
         } catch (JsonProcessingException ex) {
 
@@ -121,10 +105,10 @@ public class EventAvailabilityConsumer {
                         && snapshot.revision() >= 0,
                 "Valid revision is required");
 
-        require(snapshot.deleted() != null,
-                "deleted flag is required");
+        require(snapshot.eventStatus() != null,
+                "eventStatus is required");
 
-        if (Boolean.TRUE.equals(snapshot.deleted())) {
+        if (snapshot.eventStatus() != EventStatus.ACTIVE) {
             return;
         }
 

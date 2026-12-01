@@ -41,4 +41,4 @@ spring:
 
 logging:
   level:
-    com.example.availability: INFO
+    com.cenes.availability: INFO

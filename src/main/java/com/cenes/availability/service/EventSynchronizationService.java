@@ -1,5 +1,6 @@
 package com.cenes.availability.service;
 
+import com.cenes.availability.enums.EventStatus;
 import com.cenes.availability.repository
         .ProcessedMessageRepository;
 
@@ -51,11 +52,12 @@ public class EventSynchronizationService {
             List<UUID> acceptedMemberIds,
             Instant startTime,
             Instant endTime,
-            boolean deleted) {
+            EventStatus eventStatus) {
 
         Objects.requireNonNull(messageId);
         Objects.requireNonNull(eventId);
         Objects.requireNonNull(eventType);
+        Objects.requireNonNull(eventStatus);
 
         if (revision < 0) {
             throw new IllegalArgumentException(
@@ -98,7 +100,7 @@ public class EventSynchronizationService {
         }
 
         // Step 4: Prevent deleted event resurrection.
-        if (state.deleted()) {
+        if (state.eventStatus() == EventStatus.DELETED) {
 
             log.warn(
                     "Ignoring message for deleted event: {}",
@@ -109,7 +111,7 @@ public class EventSynchronizationService {
         }
 
         // Step 5: Apply the complete snapshot.
-        if (deleted) {
+        if (eventStatus != EventStatus.ACTIVE) {
 
             blockService.deleteInternalEvent(eventId);
 
@@ -131,14 +133,14 @@ public class EventSynchronizationService {
         syncStates.update(
                 eventId,
                 revision,
-                deleted
+                eventStatus
         );
 
         log.info(
-                "Synchronized event: {}, revision: {}, deleted: {}",
+                "Synchronized event: {}, revision: {}, status: {}",
                 eventId,
                 revision,
-                deleted
+                eventStatus
         );
     }
 }

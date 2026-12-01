@@ -1,5 +1,6 @@
 package com.cenes.availability.dto;
 
+import com.cenes.availability.enums.EventStatus;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
@@ -24,7 +25,7 @@ public record EventAvailabilitySnapshot(
 
         List<UUID> acceptedMemberIds,
 
-        Boolean deleted,
+        EventStatus eventStatus,
 
         Instant occurredAt
 
